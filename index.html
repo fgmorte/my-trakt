@@ -883,11 +883,34 @@ async function wmSources(tmdb,kind){
     }).filter(Boolean);
   }catch(e){return []}
 }
+const JWP={8:'Netflix',9:'Prime Video',119:'Prime Video',337:'Disney+',384:'Max',1899:'Max',350:'Apple TV+',149:'Movistar Plus+',63:'Filmin',283:'Crunchyroll',1773:'SkyShowtime',35:'Rakuten TV',541:'Atresplayer',62:'Atresplayer'};
+function jwOffers(j){
+  const out=[],seen=new Set(),arr=[];
+  const walk=v=>{if(Array.isArray(v))v.forEach(walk);else if(v&&typeof v==='object'){if(v.urls&&typeof v.urls==='object')arr.push(v);for(const k in v)if(v[k]&&typeof v[k]==='object')walk(v[k])}};
+  walk(j);
+  for(const o of arr){
+    const u=o.urls,url=[u.deeplink_android,u.standard_web,u.deeplink_web,u.web].find(x=>typeof x==='string'&&/^https:\/\//i.test(x));
+    const nm=o.provider_name||o.clear_name||o.provider_clear_name||(o.provider&&(o.provider.clear_name||o.provider.name))||JWP[o.provider_id]||'';
+    if(!url||!nm||seen.has(nm+url))continue;
+    seen.add(nm+url);
+    out.push({name:String(nm),url,type:o.monetization_type||''});
+  }
+  return out;
+}
+async function jwSources(tmdb,kind){
+  if(!cfg.jw||!tmdb)return [];
+  try{
+    const r=await fetch(`https://apis.justwatch.com/contentpartner/v2/content/offers/object_type/${kind==='movie'?'movie':'show'}/id_type/tmdb/id/${tmdb}/locale/es_${cfg.country||'ES'}?token=${encodeURIComponent(cfg.jw)}`);
+    return r.ok?jwOffers(await r.json()):[];
+  }catch(e){return []}
+}
 async function findLinks(t){
   const key=t.paths.join('|'),c=WS_CACHE.get(key);
   if(c&&Date.now()-c.t<6e5)return c.v;
   let out=[],limited=false;
-  for(const p of t.paths){
+  out=await jwSources(t.tmdb,t.kind);
+  if(out.length&&(cfg.plats||[]).length){const m=out.filter(x=>isMine(x.name));if(m.length)out=m}
+  if(!out.length)for(const p of t.paths){
     try{out=await traktSources(p);if(out.length)break}
     catch(err){if(err.auth)throw err;if(err.status===403)limited=true}
   }
@@ -1226,6 +1249,7 @@ function cfgView(){
   <label>Trakt Client ID</label><input id="cid" value="${esc(cfg.cid||'')}" autocomplete="off">
   <label>TMDB API key (carátulas, reparto y cartelera)</label><input id="tm" value="${esc(cfg.tmdb||'')}" autocomplete="off">
   <label>Watchmode API key (opcional: enlaces de reproducción y plataformas)</label><input id="wm" value="${esc(cfg.wm||'')}" autocomplete="off" placeholder="Pega aquí tu clave de api.watchmode.com">
+  <label>JustWatch API (opcional: enlaces directos a tus plataformas)</label><input id="jw" value="${esc(cfg.jw||'')}" autocomplete="off" placeholder="Token de la API de JustWatch">
   <label>Mis ciudades (cartelera)</label><div class="pgrid cgrid">${platsHtml(CIUDADES,'cities')}</div>
   <label>Mis plataformas de pago</label><div class="pgrid">${platsHtml(PAGO,'plats')}</div>
   <label>Plataformas gratuitas</label><div class="pgrid">${platsHtml(GRATIS,'plats')}</div>
@@ -1254,7 +1278,7 @@ async function installApp(){
 }
 function saveCfg(){
   const vals=sel=>[...document.querySelectorAll(sel)].map(x=>x.value);
-  cfg=Object.assign({},cfg,{cid:$('#cid').value.trim(),tmdb:$('#tm').value.trim(),wm:$('#wm').value.trim(),cities:vals('.cgrid input:checked'),plats:vals('.pgrid:not(.cgrid) input:checked')});
+  cfg=Object.assign({},cfg,{cid:$('#cid').value.trim(),tmdb:$('#tm').value.trim(),wm:$('#wm').value.trim(),jw:$('#jw').value.trim(),cities:vals('.cgrid input:checked'),plats:vals('.pgrid:not(.cgrid) input:checked')});
   ls.set('cfg',cfg);
 }
 
