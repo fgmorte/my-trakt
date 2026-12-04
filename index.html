@@ -970,6 +970,8 @@ async function openDetail(n){
       loadSeen().catch(()=>{})
     ]);
     if(my!==navId)return;
+    if(!o.title)o.title=d.title;
+    $('#h').textContent=d.title;
     const ov=(tx[0]&&tx[0].overview)||d.overview||'Sin sinopsis.';
     const meta=[d.runtime?d.runtime+' min':'',d.network,(d.genres||[]).slice(0,3).join(', ')].filter(Boolean).join(' · ');
     const stt=STAT[(d.status||'').toLowerCase()]||(d.status||'').toUpperCase();
@@ -1385,11 +1387,17 @@ addEventListener('popstate',e=>{
 if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 (function(){const i=$('#intro');if(!i)return;const end=()=>{i.classList.add('out');setTimeout(()=>i.remove(),600)};i.onclick=end;setTimeout(end,2300)})();
 (function(){
-  const m=/^#ver=(\d+):(\d+):(\d+):(\d+):(\d*)/.exec(location.hash);
-  if(!m||!tok)return;
-  const [,sh,ep,sn,en,tm]=m;
+  const h=location.hash,m=/^#ver=(\d+):(\d+):(\d+):(\d+):(\d*)/.exec(h),f=/^#serie=(\d+):(\d*)/.exec(h);
+  if((!m&&!f)||!tok)return;
   history.replaceState(history.state,'',location.pathname);
-  setTimeout(()=>playTitle({paths:['/episodes/'+ep,'/shows/'+sh],tmdb:tm||undefined,kind:'tv',label:`T${sn}E${en}`}),600);
+  if(f){setTimeout(()=>openDetail({kind:'show',o:{title:'',ids:{trakt:+f[1],tmdb:f[2]?+f[2]:undefined}}}),700);return}
+  const [,sh,ep,sn,en,tm]=m;
+  setTimeout(async()=>{
+    try{
+      if(tm){const list=await platInfo('tv',tm,'');if(!list.some(x=>isMine(x.n))){toast('Ninguna de tus plataformas activadas ofrece esta serie');return}}
+    }catch(e){}
+    playTitle({paths:['/episodes/'+ep,'/shows/'+sh],tmdb:tm||undefined,kind:'tv',label:`T${sn}E${en}`});
+  },700);
 })();
 if(ls.get('pend')&&!tok)pollDevice();
 go(tab);
