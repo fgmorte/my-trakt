@@ -181,20 +181,50 @@ function refreshTok(){
   })().finally(()=>{rfp=null});
   return rfp;
 }
+const OB=ls.get('outbox')||[];
+const obSave=()=>ls.set('outbox',OB);
+let obP=null,obLast=0;
+function obRun(){
+  if(obP)return obP;
+  obP=(async()=>{
+    try{
+      while(OB.length){
+        await sleep(Math.max(0,1100-(Date.now()-obLast)));
+        const it=OB[0];obLast=Date.now();
+        try{
+          await tr(it.path,{body:it.body,direct:true,keepalive:true});
+          OB.shift();obSave();WD=null;WM=null;PG.clear();
+        }catch(e){
+          if(e.status===429){await sleep(((e.retry||1)+0.3)*1000);continue}
+          if(e.auth){toast('Sesión caducada: reconecta con Trakt para guardar tus cambios');break}
+          if(e.status&&e.status<500){OB.shift();obSave();toast('Trakt rechazó un cambio ('+e.status+')');continue}
+          toast('Sin conexión con Trakt: tus cambios se guardarán al volver');break;
+        }
+      }
+    }finally{obP=null}
+  })();
+  return obP;
+}
+async function outboxSend(path,body){
+  OB.push({path,body,t:Date.now()});obSave();
+  await obRun();
+  return {};
+}
 async function tr(path,opt={}){
+  if(opt.body&&path.startsWith('/sync/')&&!opt.direct)return outboxSend(path,opt.body);
   const h={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':cfg.cid};
   if(tok)h.Authorization='Bearer '+tok.access_token;
   if(opt.body&&path.startsWith('/sync/history')){WD=null;WM=null;PG.clear()}
   let r;
   for(let a=0;a<3;a++){
-    try{r=await fetch(API+path,{method:opt.body?'POST':'GET',headers:h,body:opt.body?JSON.stringify(opt.body):undefined})}
+    try{r=await fetch(API+path,{method:opt.body?'POST':'GET',headers:h,body:opt.body?JSON.stringify(opt.body):undefined,keepalive:!!opt.keepalive})}
     catch(e){if(opt.body||a===2)throw new Error('No se pudo contactar con Trakt. Comprueba la conexión o inténtalo en unos minutos.');await sleep(900*(a+1));continue}
     if(!opt.body&&a<2&&(r.status===429||r.status>=500)){await sleep((+r.headers.get('retry-after')||1)*1000*(a+1));continue}
     break;
   }
   if(r.status===401&&tok&&!opt.retried&&await refreshTok())return tr(path,Object.assign({},opt,{retried:true}));
   if(r.status===401&&tok){tok=null;ls.set('tok',null);const ae=new Error('Sesión caducada. Vuelve a conectar con Trakt.');ae.auth=true;throw ae}
-  if(!r.ok){const er=new Error('Trakt respondió '+r.status);er.status=r.status;throw er}
+  if(!r.ok){const er=new Error('Trakt respondió '+r.status);er.status=r.status;er.retry=+(r.headers.get('retry-after')||0);throw er}
   return r.json();
 }
 const TMX=ls.get('tmx5')||{};
@@ -1400,6 +1430,14 @@ if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(
   },700);
 })();
 if(ls.get('pend')&&!tok)pollDevice();
+if(OB.length&&tok)obRun();
+addEventListener('online',()=>{if(OB.length&&tok)obRun()});
+let hiddenAt=0;
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden){hiddenAt=Date.now();if(OB.length&&tok)obRun();return}
+  if(OB.length&&tok)obRun();
+  if(tok&&!detailOpen&&hiddenAt&&Date.now()-hiddenAt>3e5&&tab!=='cfg')go(tab);
+});
 go(tab);
 </script>
 </body>
