@@ -211,7 +211,7 @@ async function outboxSend(path,body){
   return {};
 }
 async function tr(path,opt={}){
-  if(opt.body&&path.startsWith('/sync/')&&!opt.direct)return outboxSend(path,opt.body);
+  if(opt.body&&(path.startsWith('/sync/')||path.startsWith('/users/hidden/'))&&!opt.direct)return outboxSend(path,opt.body);
   const h={'Content-Type':'application/json','trakt-api-version':'2','trakt-api-key':cfg.cid};
   if(tok)h.Authorization='Bearer '+tok.access_token;
   if(opt.body&&path.startsWith('/sync/history')){WD=null;WM=null;PG.clear()}
@@ -404,7 +404,7 @@ async function loadWL(){
   const [a,b]=await Promise.all([trAll('/sync/watchlist/shows'),trAll('/sync/watchlist/movies')]);
   WL.s=new Set(a.map(x=>x.show.ids.trakt));WL.m=new Set(b.map(x=>x.movie.ids.trakt));WL.ok=true;
 }
-const following=n=>(n.kind==='movie'?WL.m:WL.s).has(n.o.ids.trakt);
+const following=n=>n.kind==='episode'||(n.kind==='movie'?WL.m:WL.s).has(n.o.ids.trakt);
 const FOLLOW=n=>following(n)?['follow','✓ Siguiendo','f']:['follow','+ Seguir'];
 const showSeenBtn=n=>(n.sdone!==undefined?n.sdone:SEEN.c.has(n.o.ids.trakt))?['ss','✓ Visto','f']:['ss','Visto'];
 const fmtVotes=n=>n>=1000?(n/1000).toFixed(1).replace('.0','')+' mil':String(n);
@@ -747,19 +747,29 @@ async function discRun(mode,q){
 const POR={seg:'c',tk:0,q:'',src:{}};
 async function continueList(){
   await loadWL().catch(()=>{});
-  const fol=sh=>WL.s.has(sh.ids.trakt);
-  try{   // lista «Progreso > En progreso» de Trakt, filtrada por la lista de seguimiento
+  const hidden=new Set();
+  try{const h=await tr('/users/hidden/progress_watched?type=show');(Array.isArray(h)?h:[]).forEach(x=>{const sh=x&&(x.show||x);if(sh&&sh.ids)hidden.add(sh.ids.trakt)})}catch(e){}
+  const ok=sh=>!!(sh&&sh.ids&&sh.ids.trakt&&!hidden.has(sh.ids.trakt));
+  try{   // lista «Progreso > En progreso» de Trakt
     const pr=await trAll('/sync/progress/watched?hide_completed=true',50);
-    const rows=(pr||[]).filter(x=>x&&x.show&&x.show.ids&&x.show.ids.trakt&&fol(x.show)).map(x=>({show:x.show,lw:(x.progress&&x.progress.last_watched_at)||x.last_watched_at||''}));
+    const rows=(pr||[]).filter(x=>x&&ok(x.show)).map(x=>({show:x.show,lw:(x.progress&&x.progress.last_watched_at)||x.last_watched_at||''}));
     if(rows.length){rows.sort(byDesc('lw'));return rows.map(r=>({show:r.show}))}
   }catch(e){}
   try{
     const up=await trAll('/sync/progress/up_next',50);
-    const rows=(up||[]).map(x=>x&&(x.show||(x.ids&&x.title?x:null))).filter(sh=>sh&&sh.ids&&sh.ids.trakt).filter(fol).map(sh=>({show:sh}));
+    const rows=(up||[]).map(x=>x&&(x.show||(x.ids&&x.title?x:null))).filter(ok).map(sh=>({show:sh}));
     if(rows.length)return rows;
   }catch(e){}
   const w=await watchedShows();
-  return w.filter(x=>!isComplete(x)&&fol(x.show)).sort(byDesc('last_watched_at')).map(x=>({show:x.show}));
+  return w.filter(x=>!isComplete(x)&&ok(x.show)).sort(byDesc('last_watched_at')).map(x=>({show:x.show}));
+}
+async function dropShow(n,i){
+  const id=n.o.ids.trakt,ids={ids:{trakt:id}};
+  await tr('/users/hidden/progress_watched',{body:{shows:[ids]}});
+  if(WL.s.has(id)){await tr('/sync/watchlist/remove',{body:{shows:[ids]}});WL.s.delete(id)}
+  if(POR.src.c)POR.src.c=POR.src.c.filter(r=>r.show.ids.trakt!==id);
+  const el=document.querySelector(`.it[data-ci="${i}"]`);if(el)el.remove();
+  toast('Serie quitada de Por Ver',async()=>{try{await tr('/users/hidden/progress_watched/remove',{body:{shows:[ids]}});toast('Restaurada');go('prog')}catch(err){toast(err.message)}});
 }
 async function unionList(){
   await Promise.all([loadWL().catch(()=>{}),loadSeen().catch(()=>{})]);
@@ -1253,6 +1263,7 @@ document.addEventListener('click',async e=>{
       else if(a==='ss')await toggleSeenShow(n,x);
       else if(a==='sw')await toggleSeenMovie(n,x);
       else if(a==='follow'){
+        if(n.kind==='episode'){await dropShow(n,i);return}
         const was=await toggleFollow(n,x);
         if(was&&tab==='wl'){
           const id=n.o.ids.trakt,S=LS2.wl;
@@ -1288,10 +1299,12 @@ function cfgView(){
   <p class="s">Se guardan solo en este dispositivo. El botón ▶ solo aparece en Por Ver si el título está en una de tus plataformas.</p>
   <button class="b" id="sv">Guardar ajustes</button><button class="b f" id="con">${tok?'Reconectar con Trakt':'Conectar con Trakt'}</button>
   ${tok?'<button class="b" id="out">Cerrar sesión</button>':''}
-  <div style="margin-top:14px"><button class="b" id="inst">📲 Instalar en el móvil</button><div class="s" id="instmsg" style="margin-top:6px"></div></div><div id="dv"></div></div>`;
+  <div style="margin-top:14px"><button class="b" id="inst">📲 Instalar en el móvil</button><div class="s" id="instmsg" style="margin-top:6px"></div></div><div style="margin-top:14px"><button class="b" id="dgb">🔍 Diagnóstico de Trakt</button><button class="b" id="dgc">Copiar informe</button><pre id="dg" class="s" style="white-space:pre-wrap;user-select:text"></pre></div><div id="dv"></div></div>`;
   $('#con').onclick=connect;
   $('#sv').onclick=()=>{saveCfg();toast('Ajustes guardados')};
   $('#inst').onclick=installApp;
+  $('#dgb').onclick=diag;
+  $('#dgc').onclick=()=>{try{navigator.clipboard.writeText($('#dg').textContent);toast('Informe copiado')}catch(e){toast('No se pudo copiar')}};
   renderPending();
   if(matchMedia('(display-mode: standalone)').matches){$('#inst').textContent='✓ Ya instalada';$('#inst').disabled=true}
   if($('#out'))$('#out').onclick=()=>{tok=null;ls.set('tok',null);setNav();cfgView()};
@@ -1307,6 +1320,25 @@ async function installApp(){
   if(deferredInstall){deferredInstall.prompt();await deferredInstall.userChoice;deferredInstall=null;return}
   const ios=/iphone|ipad|ipod/i.test(navigator.userAgent);
   $('#instmsg').textContent=ios?'En Safari: pulsa Compartir y luego «Añadir a pantalla de inicio».':'En Chrome: abre el menú ⋮ y pulsa «Instalar aplicación» o «Añadir a pantalla de inicio».';
+}
+async function diag(){
+  const box=$('#dg');box.textContent='Consultando Trakt…';
+  const out=[];
+  const t=async(nom,fn)=>{try{out.push('✓ '+nom+': '+await fn())}catch(e){out.push('✗ '+nom+': '+(e.status?('error '+e.status):e.message))}};
+  let wl=[],w=[],pr=[];
+  await t('Lista de seguimiento (series)',async()=>{wl=await trAll('/sync/watchlist/shows');return wl.length});
+  await t('Series vistas',async()=>{w=await trAll('/sync/watched/shows?extended=noseasons');return w.length});
+  await t('Progreso en curso (hide_completed)',async()=>{pr=await trAll('/sync/progress/watched?hide_completed=true',50);return pr.length});
+  await t('Continuar viendo de Trakt (up_next)',async()=>(await trAll('/sync/progress/up_next',50)).length);
+  await t('Series ocultas del Progreso',async()=>{const h=await tr('/users/hidden/progress_watched?type=show');return Array.isArray(h)?h.length:'respuesta inesperada'});
+  await t('Última actividad',async()=>{const a=await tr('/sync/last_activities');return 'seguimiento de series '+((a.shows&&a.shows.watchlisted_at)||'-')+' · capítulos vistos '+((a.episodes&&a.episodes.watched_at)||'-')});
+  const wlIds=new Set(wl.map(x=>x.show.ids.trakt));
+  const fuera=w.filter(x=>!wlIds.has(x.show.ids.trakt)).sort(byDesc('last_watched_at'));
+  out.push('');out.push('Series empezadas que NO están en la lista de seguimiento: '+fuera.length);
+  fuera.slice(0,15).forEach(x=>out.push('  · '+x.show.title+' (último: '+(x.last_watched_at||'').slice(0,10)+')'));
+  if(pr.length){const f=pr.filter(x=>x&&x.show&&!wlIds.has(x.show.ids.trakt)).length;out.push('En progreso fuera de la lista de seguimiento: '+f+' de '+pr.length)}
+  out.push('Cambios pendientes de enviar a Trakt: '+OB.length);
+  box.textContent=out.join('\n');
 }
 function saveCfg(){
   const vals=sel=>[...document.querySelectorAll(sel)].map(x=>x.value);
