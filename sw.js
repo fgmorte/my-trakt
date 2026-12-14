@@ -1,4 +1,4 @@
-const CACHE = 'mi-trakt-v52';
+const CACHE = 'mi-trakt-v53';
 const SHELL = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png', './icon-maskable-512.png'];
 
 self.addEventListener('install', e => {
